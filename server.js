@@ -32,7 +32,7 @@ function makeVendor(name, upstream, match, envPrefix) {
 // ORDER MATTERS: openrouter must come before openai (both start with "sk-").
 // To add a vendor: add a line here + set <PREFIX>_REAL_KEYS and <PREFIX>_PROXY_KEYS.
 const VENDORS = [
-  makeVendor("google", "https://generativelanguage.googleapis.com", (k) => k.startsWith("AIzaSy"), "GOOGLE"),
+  makeVendor("google", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", (k) => k.startsWith("AIzaSy"), "GOOGLE"),
   makeVendor("openrouter", "https://openrouter.ai/api", (k) => k.startsWith("sk-or-v1-"), "OPENROUTER"),
   makeVendor("openai", "https://api.openai.com", (k) => k.startsWith("sk-"), "OPENAI"),
 ];
