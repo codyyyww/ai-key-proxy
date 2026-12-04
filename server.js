@@ -31,11 +31,31 @@ function makeVendor(name, upstream, match, envPrefix) {
 
 // ORDER MATTERS: openrouter must come before openai (both start with "sk-").
 // To add a vendor: add a line here + set <PREFIX>_REAL_KEYS and <PREFIX>_PROXY_KEYS.
+//
+// FIX #1: the google upstream is now ONLY the host.
+// Before, it was ".../v1beta/openai/chat/completions". The app's own path
+// (e.g. "/chat/completions") was then appended, giving a doubled/wrong URL.
+// The correct path is now built by mapPath() below.
 const VENDORS = [
-  makeVendor("google", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", (k) => k.startsWith("AIzaSy"), "GOOGLE"),
+  makeVendor("google", "https://generativelanguage.googleapis.com", (k) => k.startsWith("AIzaSy"), "GOOGLE"),
   makeVendor("openrouter", "https://openrouter.ai/api", (k) => k.startsWith("sk-or-v1-"), "OPENROUTER"),
   makeVendor("openai", "https://api.openai.com", (k) => k.startsWith("sk-"), "OPENAI"),
 ];
+
+// FIX #2 (new): translate the path the client sent into the path Google expects.
+//   "/" or ""                 -> /v1beta/openai/chat/completions
+//   "/chat/completions"       -> /v1beta/openai/chat/completions
+//   "/v1/chat/completions"    -> /v1beta/openai/chat/completions
+//   "/v1/models"              -> /v1beta/openai/models
+//   "/v1beta/..." (native)    -> left alone (native Gemini API)
+// Other vendors are untouched.
+function mapPath(v, p) {
+  if (v.name !== "google") return p;
+  if (p.startsWith("/v1beta/")) return p; // native Gemini API, pass through
+  p = p.replace(/^\/v1(?=\/)/, ""); // drop a leading /v1
+  if (p === "/" || p === "") p = "/chat/completions"; // app sent the bare URL
+  return "/v1beta/openai" + p;
+}
 
 function findVendor(key) {
   const h = sha(key);
@@ -78,6 +98,13 @@ function pickOrder(v) {
 
 const FORWARD_HEADERS = ["content-type", "accept", "http-referer", "x-title", "openai-organization", "openai-beta"];
 
+// NOTE: "pathname" here must be the MAPPED upstream path (upPath), not the
+// path the client sent. That was the original bug: the client sent "/", which
+// doesn't start with "/v1beta/openai", so the real key went into the
+// x-goog-api-key header. But Google's OpenAI-compatible endpoint only reads
+// "Authorization: Bearer ...", hence "Missing or invalid Authorization header".
+//   - native Gemini paths (/v1beta/models/...) -> x-goog-api-key
+//   - OpenAI-compatible paths (/v1beta/openai/...) -> Authorization: Bearer
 function buildHeaders(req, v, pathname, realKey) {
   const h = {};
   for (const n of FORWARD_HEADERS) if (req.headers[n]) h[n] = req.headers[n];
@@ -159,7 +186,9 @@ const server = http.createServer(async (req, res) => {
 
   // 3. strip your custom key from the query, build upstream URL
   url.searchParams.delete("key");
-  const target = vendor.upstream + url.pathname + url.search;
+  // FIX #3: build the upstream path with mapPath(), and reuse it for the headers.
+  const upPath = mapPath(vendor, url.pathname);
+  const target = vendor.upstream + upPath + url.search;
 
   const ac = new AbortController();
   res.on("close", () => {
@@ -175,7 +204,8 @@ const server = http.createServer(async (req, res) => {
     try {
       up = await fetch(target, {
         method: req.method,
-        headers: buildHeaders(req, vendor, url.pathname, vendor.real[idx]),
+        // FIX #3 (cont.): pass upPath (mapped), not url.pathname (what the client sent)
+        headers: buildHeaders(req, vendor, upPath, vendor.real[idx]),
         body: hasBody ? body : undefined,
         signal: ac.signal,
         redirect: "manual",
@@ -189,7 +219,8 @@ const server = http.createServer(async (req, res) => {
     if (up.status === 429) vendor.cool[idx] = Date.now() + COOLDOWN_429_MS;
     else if (up.status === 401 || up.status === 403) vendor.cool[idx] = Date.now() + COOLDOWN_AUTH_MS;
 
-    console.log(`${vendor.name} ${req.method} ${url.pathname} -> ${up.status} (real key #${idx})`);
+    // Log shows the upstream path too, so you can see what was really called.
+    console.log(`${vendor.name} ${req.method} ${url.pathname} -> ${upPath} = ${up.status} (real key #${idx})`);
 
     if (RETRY_STATUS.has(up.status) && !isLast) {
       try { await up.body?.cancel(); } catch (_) {}
