@@ -171,7 +171,3 @@ Then set `MISTRAL_REAL_KEYS` and `MISTRAL_PROXY_KEYS`. Order matters when prefix
 
 - Request bodies are capped at 25 MB.
 - Free-tier hosting means cold starts and shared resources.
-
-## License
-
-MIT. Add a `LICENSE` file before publishing if you want it to apply.
